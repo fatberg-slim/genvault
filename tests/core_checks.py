@@ -83,6 +83,33 @@ if inbox[0].get("thumb_url"):
     st, body, r = req("GET", inbox[0]["thumb_url"])
     check("thumbnail served", st == 200 and r.getheader("Content-Type") == "image/jpeg")
 
+# ---- requests from other websites (2.5.2) ---------------------------------------
+own = f"http://{HOST}:{PORT}"
+victim = next(a for a in inbox if a["media_type"] == "image")
+for name, hdr in {"foreign Origin": {"Origin": "https://evil.example"},
+                  "Origin null": {"Origin": "null"},
+                  "other local app": {"Origin": f"http://{HOST}:8188"},
+                  "Sec-Fetch-Site only": {"Sec-Fetch-Site": "cross-site"}}.items():
+    st, _, _ = req("POST", f"/api/assets/{victim['id']}/trash", headers=hdr)
+    check(f"trash request blocked: {name}", st == 403, st)
+st, _, _ = req("POST", "/api/trash/empty", headers={"Origin": "https://evil.example"})
+check("empty trash blocked from a foreign website", st == 403, st)
+check("...and the file is untouched", req("GET", f"/api/assets/{victim['id']}")[1]["status"] == "inbox")
+for path in ("/api/assets", "/lib/genvault.db", "/"):
+    st, _, _ = req("GET", path, headers={"Host": "evil.example"})
+    check(f"DNS rebinding blocked: {path}", st == 403, st)
+st, _, _ = req("PATCH", f"/api/assets/{victim['id']}", {"rating": 3},
+               headers={"Origin": own, "Sec-Fetch-Site": "same-origin"})
+check("genvault's own page is accepted", st == 200, st)
+st, _, _ = req("GET", "/api/health", headers={"Host": f"localhost:{PORT}", "Origin": f"http://localhost:{PORT}"})
+check("localhost instead of 127.0.0.1 is accepted", st == 200, st)
+st, _, r = req("GET", "/app.js")
+check("app.js is revalidated after an update", st == 200 and r.getheader("Cache-Control") == "no-cache")
+st, page, r = req("GET", "/")
+version = req("GET", "/api/health")[1]["version"]
+check("the page loads the script of this version", st == 200 and r.getheader("Cache-Control") == "no-cache"
+      and f'src="/app.js?v={version}"'.encode() in page)
+
 # ---- the original bug: file while streaming ------------------------------------
 conn, resp = open_stream(v["media_url"])
 st, body, _ = req("POST", f"/api/assets/{v['id']}/file", {"project": "Test Project", "kind": "clip"})

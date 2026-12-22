@@ -169,6 +169,18 @@ def count(status: str | None = None) -> int:
     return int(r[0])
 
 
+def snapshot(dest: Path) -> None:
+    """Write a complete, consistent copy of the database. Copying genvault.db
+    itself is not enough: recent changes live in the -wal file next to it."""
+    with _lock:
+        out = sqlite3.connect(str(dest))
+        try:
+            _connection().backup(out)
+            out.execute("PRAGMA journal_mode=DELETE")      # one self-contained file
+        finally:
+            out.close()
+
+
 def rebuild_from_sidecars() -> int:
     """Wipe the assets table and restore every asset from its JSON sidecar."""
     sidecars = sorted(config.SIDECAR_DIR.glob("gv*.json")) if config.SIDECAR_DIR.exists() else []

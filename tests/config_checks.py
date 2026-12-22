@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from backend.cfgfile import ConfigError, add_missing, read  # noqa: E402
+from backend.cfgfile import ConfigError, add_missing, read, validate  # noqa: E402
 
 BS = "\\"
 results = []
@@ -61,6 +61,25 @@ check("missing comma -> error with line number", e and "line 3" in e and "comma"
 e = err('{\n  "port": 8077,\n}')
 check("trailing comma -> error", e and "line 3" in e, e)
 check("not an object -> error", err('["D:/x"]'))
+
+# values, not only the syntax (2.5.2)
+def invalid(cfg):
+    try:
+        validate(cfg)
+    except ConfigError as e:
+        return str(e)
+    return None
+
+
+check("wrong port -> clear message", all('"port"' in (invalid({"port": v}) or "") for v in ("abc", 0, 70000, None, True, 80.5)))
+check("port as text is fine", invalid({"port": "8077"}) is None)
+check("empty library_root -> error", "library_root" in (invalid({"library_root": " "}) or ""))
+check("text instead of a list -> error", all(k in (invalid({k: "D:/x"}) or "") for k in ("kinds", "platforms")))
+p = write("port.json", '{"library_root": "' + str(tmp / "lib3").replace(BS, "/") + '", "port": "abc"}')
+r = subprocess.run([sys.executable, "serve.py"], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                   env={**__import__("os").environ, "GENVAULT_CONFIG": str(p)})
+check("serve.py names the wrong port instead of a traceback",
+      r.returncode == 2 and '"port"' in r.stdout and "Traceback" not in r.stderr, (r.returncode, r.stdout[-300:], r.stderr[-200:]))
 
 # serve.py must refuse a broken config instead of starting with the default library
 broken = write("broken.json", '{\n  "library_root": "' + str(tmp / "lib").replace(BS, "/") + '",\n  "port": 8098\n  "x": 1\n}')

@@ -10,14 +10,14 @@ import os
 import shutil
 from pathlib import Path
 
-from .cfgfile import ConfigError, add_missing, read as read_config_file  # noqa: F401  (ConfigError re-exported)
+from .cfgfile import ConfigError, add_missing, read as read_config_file, validate  # noqa: F401  (ConfigError re-exported)
 
 APP_DIR = Path(__file__).resolve().parent      # .../backend
 PROJECT_DIR = APP_DIR.parent                   # app root (program folder)
 CONFIG_FILE = Path(os.environ.get("GENVAULT_CONFIG", str(PROJECT_DIR / "config.json")))
 
 # App version. Bump on every release and add a CHANGELOG.md entry.
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.5.2"
 
 DEFAULTS = {
     "library_root": str(Path.home() / "genvault"),
@@ -36,7 +36,7 @@ def _load() -> dict:
     cfg = dict(DEFAULTS)
     # a broken config.json raises ConfigError — never fall back to the default
     # library silently (serve.py reports it, the tray shows it)
-    cfg.update(read_config_file(CONFIG_FILE))
+    cfg.update(validate(read_config_file(CONFIG_FILE)))
     # settings added in newer versions appear in the user's file, ready to fill in
     try:
         for key in add_missing(CONFIG_FILE, {"watch_folders": []}):
@@ -69,7 +69,7 @@ KINDS = [str(k) for k in _cfg["kinds"]]
 
 def _watch_folders(raw) -> list[dict]:
     out = []
-    for entry in raw if isinstance(raw, list) else []:
+    for entry in raw if isinstance(raw, list) else [raw] if raw else []:   # one folder without [ ] is fine
         if isinstance(entry, str):
             entry = {"path": entry}
         if not isinstance(entry, dict) or not str(entry.get("path") or "").strip():

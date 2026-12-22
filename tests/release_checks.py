@@ -213,6 +213,49 @@ check("non-numeric trim -> 400", st == 400, body)
 st, raw, _ = req("POST", "/api/render/preview", {"clip_id": t1, "watermark": None, "trim_start": 8})
 check("preview frame inside trimmed range", st == 200 and isinstance(raw, bytes) and raw[:2] == b"\xff\xd8", st)
 
+# ---- different audio formats must not be joined losslessly (2.5.2) ---------------------
+subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=4", "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "22050", "-ac", "2",
+                str(src / "other audio.mp4")], check=True)
+shutil.copy2(src / "other audio.mp4", LIB / "drop" / "other audio.mp4")
+other = None
+for _ in range(30):
+    other = next((a["id"] for a in req("GET", "/api/assets?status=inbox")[1]["assets"]
+                  if a["original_name"] == "other audio.mp4"), None)
+    if other:
+        break
+    time.sleep(1)
+st, chk, _ = req("POST", "/api/render/check", {"clip_ids": [t1, other]})
+check("different audio format -> not lossless", st == 200 and not chk["compatible"] and chk["video_compatible"], chk)
+st, body, jobs = render({"clip_ids": [t1, other], "mode": "concat", "output": folder})
+res = Path(jobs[0]["results"][0]["path"]) if jobs and jobs[0]["results"] else None
+check("joining them works", res is not None and jobs[0]["status"] == "done", jobs)
+if res:
+    dur, v, a = probe(res)
+    errs = subprocess.run(["ffmpeg", "-v", "error", "-i", str(res), "-f", "null", "-"], capture_output=True, text=True).stderr
+    check("sound is complete and plays without errors", abs(float(a["duration"]) - 14) < 0.3 and not errs.strip(),
+          (a["duration"], errs[:200]))
+
+# ---- a cancelled render leaves nothing behind (2.5.2) -----------------------------------
+tmp_dir = LIB / ".render_tmp"
+st, body, _ = req("POST", "/api/render/jobs", {"clip_ids": [t1, t2] * 30, "mode": "concat", "quality": "max",
+                                               "trims": [[0.5, 0]] * 60, "output": folder})
+jid = body["jobs"][0]["id"]
+for _ in range(400):
+    if any(f.stat().st_size for f in tmp_dir.glob("partial_*")):
+        break
+    time.sleep(0.05)
+started = bool(list(tmp_dir.glob("partial_*")))
+req("POST", f"/api/render/jobs/{jid}/cancel")
+for _ in range(100):
+    status = next(j["status"] for j in req("GET", "/api/render/jobs")[1]["jobs"] if j["id"] == jid)
+    if status not in ("queued", "running"):
+        break
+    time.sleep(0.1)
+check("render cancelled while running", started and status == "cancelled", (started, status))
+check(".render_tmp is empty afterwards", not list(tmp_dir.iterdir()), [p.name for p in tmp_dir.iterdir()])
+
 failed = [n for n, ok in results if not ok]
 print(f"\nrelease trim/silence: {len(results) - len(failed)}/{len(results)} passed")
 sys.exit(1 if failed else 0)

@@ -22,7 +22,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 
-from . import config, db, library, parser
+from . import config, db, fsutil, library, parser
 
 WATERMARK_DIR = config.LIBRARY_ROOT / ".config"
 WATERMARK = WATERMARK_DIR / "watermark.png"
@@ -60,6 +60,9 @@ def _probe(path: Path) -> dict:
         "duration": float((data.get("format") or {}).get("duration") or 0),
         "has_audio": a is not None,
         "audio_codec": (a or {}).get("codec_name"),
+        # everything a decoder is set up with once per file: joined without
+        # re-encoding, a clip that differs here plays broken sound
+        "audio_format": tuple((a or {}).get(k) for k in ("profile", "sample_rate", "channels")),
     }
 
 
@@ -88,7 +91,7 @@ def check_clips(asset_ids: list[int]) -> dict:
     if not clips:
         raise ValueError("no clips given")
     vkeys = ("codec", "width", "height", "fps", "pix_fmt")
-    keys = vkeys + ("has_audio", "audio_codec")
+    keys = vkeys + ("has_audio", "audio_codec", "audio_format")
     compatible = all(all(c[k] == clips[0][k] for k in keys) for c in clips)
     # with the audio replaced by silence only the video streams have to match
     video_compatible = all(all(c[k] == clips[0][k] for k in vkeys) for c in clips)
@@ -448,6 +451,17 @@ def remove(job_id: str) -> None:
 # ---- worker --------------------------------------------------------------------
 
 
+def clean_tmp() -> None:
+    """Remove what an interrupted render or preview left behind (server start).
+    Finished files (gvrelease_…) are never touched."""
+    for pattern in ("partial_*", "preview_*", "list_*"):
+        for f in RENDER_TMP.glob(pattern):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+
 def start() -> None:
     global _started
     if _started:
@@ -509,18 +523,34 @@ def _run_ffmpeg(job: dict, cmd: list[str], total_duration: float) -> None:
 
 
 def _run_job(job: dict) -> None:
+    """ffmpeg writes to a partial_… file, which is removed when the render
+    fails or is cancelled, and gets its real name only when it is complete."""
+    RENDER_TMP.mkdir(parents=True, exist_ok=True)
+    partial = RENDER_TMP / f"partial_{job['id']}.mp4"
+    try:
+        out = _render(job, partial)
+    except Exception:
+        try:
+            fsutil.unlink(partial)
+        except OSError as e:
+            print(f"[render] could not remove {partial.name}: {e}")
+        raise
+    _deliver(job, out)
+
+
+def _render(job: dict, partial: Path) -> Path:
     global _nvenc
     check = apply_trims(check_clips(job["clips"]),
                         normalize_trims(job.get("trims"), len(job["clips"])))
     paths, total = check["_paths"], check["total_duration"]
     wm = job["watermark"]
     mute = job.get("audio") == "silent"
-    RENDER_TMP.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     base = Path(paths[0]).stem if len(paths) == 1 else "concat"
     # job id in the name: two jobs finishing in the same second must never
     # produce colliding filenames (the later move would silently overwrite)
-    out = RENDER_TMP / f"gvrelease_{stamp}_{job['id'][:6]}_{library.slug(base, 40)}.mp4"
+    final = RENDER_TMP / f"gvrelease_{stamp}_{job['id'][:6]}_{library.slug(base, 40)}.mp4"
+    out = partial
 
     # stream copy is only possible without watermark and trims (cuts must be
     # frame-accurate); replacing the audio doesn't touch the video stream
@@ -568,7 +598,12 @@ def _run_job(job: dict) -> None:
 
     if not out.exists() or out.stat().st_size == 0:
         raise RuntimeError("render produced no output file")
+    fsutil.move(partial, final)
+    return final
 
+
+def _deliver(job: dict, out: Path) -> None:
+    """Move the finished render to its destination (folder or project)."""
     o = job["output"]
     if o["type"] == "folder":
         dest_dir = Path(str(o["folder"]))

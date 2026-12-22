@@ -56,6 +56,27 @@ def read(path: Path) -> dict:
     return _parse(text, path.name)
 
 
+def validate(cfg: dict) -> dict:
+    """Check the values genvault cannot start without. Only settings that are
+    present are looked at. Raises ConfigError naming the setting."""
+    def fail(key, want):
+        raise ConfigError(f'config.json: "{key}" {want}, but it is {json.dumps(cfg[key], ensure_ascii=False)}.\n'
+                          "genvault did not start, your library is untouched.")
+    if "port" in cfg:
+        try:
+            ok = not isinstance(cfg["port"], (bool, float)) and 1 <= int(cfg["port"]) <= 65535
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            fail("port", "must be a number between 1 and 65535")
+    if "library_root" in cfg and not (isinstance(cfg["library_root"], str) and cfg["library_root"].strip()):
+        fail("library_root", "must be the path of a folder")
+    for key in ("platforms", "kinds"):
+        if key in cfg and not isinstance(cfg[key], list):
+            fail(key, "must be a list in square brackets [ ]")
+    return cfg
+
+
 def add_missing(path: Path, defaults: dict) -> list[str]:
     """Add settings a newer version introduced (e.g. "watch_folders": []) to an
     existing config.json, so users only have to fill them in. Only the new

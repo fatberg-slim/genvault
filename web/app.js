@@ -215,13 +215,16 @@ function buildQuery() {
   return p.toString();
 }
 
+let refreshSeq = 0;
 async function refresh() {
+  const seq = ++refreshSeq;            // only the newest request may change the page
   try {
     const [data, values] = await Promise.all([
       api("/api/assets?" + buildQuery()),
       api("/api/values"),
       state.view === "inbox" ? loadWatch() : null,
     ]);
+    if (seq !== refreshSeq) return;
     // carry over unsaved inbox edits so filing one item doesn't reset the rest
     const prev = new Map(state.assets.map((a) => [a.id, a]));
     for (const a of data.assets) {
@@ -239,7 +242,7 @@ async function refresh() {
     if (state.drawerId != null && !assetById(state.drawerId)) closeDrawer();
     else if (state.drawerId != null) renderDrawer();
   } catch (e) {
-    toast("Loading failed: " + e.message, true);
+    if (seq === refreshSeq) toast("Loading failed: " + e.message, true);
   }
 }
 
@@ -345,6 +348,11 @@ function starsHtml(a, cls = "text-base") {
 function favHtml(a, cls = "text-base") {
   return `<span class="gv-star ${cls} ${a.favorite ? "text-rose-400" : "text-zinc-600 hover:text-zinc-400"}" data-action="fav" data-id="${a.id}" title="Favorite (F)">♥</span>`;
 }
+/* GIFs are stored as videos (they can be rendered in the release module), but
+   browsers only show them as pictures — a <video> element can't play them. */
+const isGif = (a) => /\.gif$/i.test(a.original_name || "");
+const showsAsImage = (a) => a.media_type === "image" || isGif(a);
+const showsAsVideo = (a) => a.media_type === "video" && !isGif(a);
 function mediaIcon(t) { return t === "video" ? "🎬" : t === "image" ? "🖼️" : "🎵"; }
 
 function thumbHtml(a, aspect = "aspect-video") {
@@ -357,7 +365,7 @@ function thumbHtml(a, aspect = "aspect-video") {
   const postedBadges = postedOn.length
     ? `<span class="absolute top-1 right-1 flex gap-0.5 flex-wrap justify-end max-w-[70%]">${postedOn.map((p) =>
         `<span class="text-[9px] px-1 py-px rounded bg-emerald-900/90 text-emerald-200 border border-emerald-700/80" title="Posted on ${esc(p)}">${esc(p)} ✓</span>`).join("")}</span>` : "";
-  const hoverData = a.media_type === "video" ? `data-video="${esc(a.media_url)}"` :
+  const hoverData = a.media_type === "video" ? `data-video="${esc(a.media_url)}"${isGif(a) ? " data-gif" : ""}` :
                     a.media_type === "audio" ? `data-audio="${esc(a.media_url)}"` : "";
   const audioBtn = a.media_type === "audio"
     ? `<button data-action="audio-toggle" data-id="${a.id}" class="absolute inset-0 m-auto w-10 h-10 rounded-full bg-black/60 text-white text-lg opacity-0 group-hover:opacity-100">▶</button>` : "";
@@ -937,7 +945,7 @@ function releaseCompatNote() {
     if (!r.wm.enabled && !anyTrim && match)
       compatNote = `<div class="text-xs text-emerald-400 mt-2">⚡ Lossless stream copy possible — all clips share codec/resolution/fps.${muteTxt}</div>`;
     else
-      compatNote = `<div class="text-xs text-amber-400 mt-2">Re-encode required (${!match ? "clips differ in codec/resolution/fps; " : ""}${r.wm.enabled ? "watermark overlay; " : ""}${anyTrim ? "trimmed — cuts are frame-accurate; " : ""}target ${chk.target.width}×${chk.target.height} @ ${chk.target.fps} fps, ${chk.nvenc ? "GPU NVENC" : "CPU x264/x265"}).${muteTxt}</div>`;
+      compatNote = `<div class="text-xs text-amber-400 mt-2">Re-encode required (${match ? "" : chk.video_compatible ? "clips differ in audio format; " : "clips differ in codec/resolution/fps; "}${r.wm.enabled ? "watermark overlay; " : ""}${anyTrim ? "trimmed — cuts are frame-accurate; " : ""}target ${chk.target.width}×${chk.target.height} @ ${chk.target.fps} fps, ${chk.nvenc ? "GPU NVENC" : "CPU x264/x265"}).${muteTxt}</div>`;
   } else if (chk && !chk.error && (!multi || r.mode === "each")) {
     if (!r.wm.enabled && !anyTrim && mute)
       compatNote = `<div class="text-xs text-emerald-400 mt-2">⚡ The video is copied losslessly — only the audio is replaced by silence.</div>`;
@@ -1339,9 +1347,9 @@ async function fileBulk() {
 
 /* ---------- drawer ---------- */
 function drawerPreview(a) {
-  if (a.media_type === "video")
+  if (showsAsVideo(a))
     return `<div class="overflow-hidden rounded-lg"><video src="${esc(a.media_url)}" controls loop class="w-full max-h-80 bg-black"></video></div>`;
-  if (a.media_type === "image")
+  if (showsAsImage(a))
     return `<a href="${esc(a.media_url)}" target="_blank" class="block overflow-hidden rounded-lg"><img src="${esc(a.media_url)}" class="w-full max-h-80 object-contain bg-black"></a>`;
   return `<div class="bg-zinc-950 rounded-lg p-3 overflow-hidden">
     ${a.thumb_url ? `<img src="${esc(a.thumb_url)}" class="w-full h-24 object-cover rounded mb-2">` : ""}
@@ -1635,16 +1643,23 @@ function closeReview() {
   refresh();
 }
 
+/* Shown in review and player instead of a black screen (e.g. .avi, some .mkv). */
+function cannotPlayHtml(a) {
+  return `<div class="text-center text-sm text-zinc-400 p-6">
+    ${a.thumb_url ? `<img src="${esc(a.thumb_url)}" class="mx-auto mb-3 rounded-lg opacity-60" style="max-height:50vh">` : ""}
+    The browser can't play this file format:<br><span class="text-zinc-200 break-all">${esc(a.original_name)}</span></div>`;
+}
+
 function reviewMediaEl(a) {
   const r = state.review;
   let el = r.pool.get(a.id);
   if (el) return el;
   const fit = "max-w-full max-h-full object-contain";
-  if (a.media_type === "video") {
+  if (showsAsVideo(a)) {
     el = document.createElement("video");
     Object.assign(el, { loop: true, playsInline: true, preload: "auto", muted: r.muted });
     el.className = fit;
-  } else if (a.media_type === "image") {
+  } else if (showsAsImage(a)) {
     el = document.createElement("img");
     el.draggable = false;
     el.className = fit;
@@ -1653,6 +1668,12 @@ function reviewMediaEl(a) {
     Object.assign(el, { controls: true, preload: "auto", loop: true });
     el.className = "w-[32rem] max-w-full";
   }
+  el.addEventListener("error", () => {
+    if (!el.hasAttribute("src")) return;              // unloaded on purpose
+    el.dataset.failed = "1";
+    const cur = state.review;
+    if (cur && !cur.done && cur.items[cur.idx].id === a.id) renderReview();
+  });
   el.src = a.media_url;
   r.pool.set(a.id, el);
   return el;
@@ -1757,7 +1778,7 @@ function renderReview() {
       <button data-action="review-keep" ${r.busy ? "disabled" : ""} class="px-5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-medium">✓ Keep (Enter)</button>
       <button data-action="review-next" class="px-3 py-1.5 rounded-lg border border-zinc-700 text-sm text-zinc-300 hover:bg-zinc-800">Next →</button>
       <button data-action="review-undo" class="px-3 py-1.5 rounded-lg border border-zinc-700 text-sm text-zinc-300 hover:bg-zinc-800 ${r.history.length ? "" : "opacity-30 pointer-events-none"}">↶ Undo (Z)</button>
-      ${a.media_type === "video" ? `<button data-action="review-mute" class="px-3 py-1.5 rounded-lg border border-zinc-700 text-sm text-zinc-300 hover:bg-zinc-800">${r.muted ? "🔇 Sound off" : "🔊 Sound on"} (M)</button>` : ""}
+      ${showsAsVideo(a) ? `<button data-action="review-mute" class="px-3 py-1.5 rounded-lg border border-zinc-700 text-sm text-zinc-300 hover:bg-zinc-800">${r.muted ? "🔇 Sound off" : "🔊 Sound on"} (M)</button>` : ""}
       <div class="flex-1"></div>
       <div class="flex gap-3 text-[11px] text-zinc-500 flex-wrap">${keys}</div>
     </div>`;
@@ -1768,7 +1789,8 @@ function renderReview() {
     stage.innerHTML = a.thumb_url ? `<img src="${esc(a.thumb_url)}" class="max-w-full max-h-full object-contain opacity-40">` : "";
   } else {
     const m = reviewMediaEl(a);
-    stage.appendChild(m);
+    if (m.dataset.failed) stage.innerHTML = cannotPlayHtml(a);
+    else stage.appendChild(m);
     if (m.tagName === "VIDEO") { m.muted = r.muted; m.play().catch(() => {}); }
     if (m.tagName === "AUDIO") m.play().catch(() => {});
   }
@@ -1863,6 +1885,8 @@ function reviewSelectKept() {
 function reviewKey(e) {
   const r = state.review;
   const k = e.key;
+  // a held-down key must not keep or trash one file after the other
+  if (e.repeat && k !== "ArrowLeft" && k !== "ArrowRight") { e.preventDefault(); return; }
   if (r.done) {
     if (k === "Escape") closeReview();
     else if (k === "Enter" && [...r.decisions.values()].includes("keep")) reviewSelectKept();
@@ -1946,7 +1970,7 @@ function playerMediaEl(a) {
   const p = state.player;
   let el = p.pool.get(a.id);
   if (el) return el;
-  if (a.media_type === "video") {
+  if (showsAsVideo(a)) {
     el = document.createElement("video");
     Object.assign(el, { playsInline: true, preload: "auto" });
     el.addEventListener("ended", () => {
@@ -1958,6 +1982,12 @@ function playerMediaEl(a) {
     el.draggable = false;
   }
   Object.assign(el.style, { maxWidth: "100%", maxHeight: "100%", width: "100%", height: "100%", objectFit: "contain" });
+  el.addEventListener("error", () => {
+    if (!el.hasAttribute("src")) return;              // unloaded on purpose
+    el.dataset.failed = "1";
+    const cur = state.player;
+    if (cur && cur.items[cur.idx].id === a.id) renderPlayer();
+  });
   el.src = a.media_url;
   p.pool.set(a.id, el);
   return el;
@@ -1980,7 +2010,7 @@ function renderPlayerUI() {
   const icon = (action, on, onTxt, offTxt, title) =>
     `<button data-action="${action}" title="${title}" style="opacity:${on ? 1 : 0.45}"
       class="px-2 py-1 rounded-md bg-black/50 hover:bg-black/80 text-white text-sm leading-none">${on ? onTxt : offTxt}</button>`;
-  const isVideo = a.media_type === "video";
+  const isVideo = showsAsVideo(a);
   const status = `<div style="position:absolute;top:12px;right:12px;display:flex;gap:6px;align-items:center;z-index:2">
       <span class="px-2 py-1 rounded-md bg-black/50 text-zinc-300 text-xs">${p.idx + 1} / ${p.items.length}</span>
       ${p.paused ? `<span class="px-2 py-1 rounded-md bg-black/50 text-white text-sm leading-none" title="Paused (Space)">⏸</span>` : ""}
@@ -2017,9 +2047,9 @@ function renderPlayer() {
   p.pool.forEach((m) => { if (m.pause) m.pause(); });
   const a = p.items[p.idx];
   const m = playerMediaEl(a);
-  stage.innerHTML = "";
-  stage.appendChild(m);
-  if (m.tagName === "VIDEO") {
+  stage.innerHTML = m.dataset.failed ? cannotPlayHtml(a) : "";
+  if (!m.dataset.failed) stage.appendChild(m);
+  if (m.tagName === "VIDEO" && !m.dataset.failed) {
     m.loop = p.loop;
     m.muted = p.muted;
     try { m.currentTime = 0; } catch {}
@@ -2035,9 +2065,12 @@ function renderPlayer() {
 function schedulePlayerImage() {
   const p = state.player;
   clearTimeout(p.timer);
-  const a = p.items[p.idx];
-  if (a.media_type !== "image" || p.loop || p.paused || p.items.length < 2) return;
-  p.timer = setTimeout(() => { if (state.player === p) playerGo(1); }, IMAGE_SECONDS * 1000);
+  const a = p.items[p.idx], m = p.pool.get(a.id);
+  const failed = m && m.dataset.failed;               // unplayable video: move on like an image
+  if (!(showsAsImage(a) || failed) || p.loop || p.paused || p.items.length < 2) return;
+  // a GIF plays through at least once
+  const secs = isGif(a) ? Math.max(IMAGE_SECONDS, (a.meta || {}).duration || 0) : IMAGE_SECONDS;
+  p.timer = setTimeout(() => { if (state.player === p) playerGo(1); }, secs * 1000);
 }
 
 function playerGo(dir) {
@@ -2108,6 +2141,7 @@ async function playerPatch(patch) {
 
 function playerKey(e) {
   const p = state.player, k = e.key;
+  if (e.repeat && k !== "ArrowLeft" && k !== "ArrowRight") { e.preventDefault(); return; }
   if (k === "ArrowRight") playerGo(1);
   else if (k === "ArrowLeft") playerGo(-1);
   else if (k === " ") playerTogglePause();
@@ -2427,12 +2461,12 @@ function initEvents() {
     const thumb = e.target.closest(".gv-thumb[data-video]");
     if (thumb) {
       state.focusId = Number(thumb.dataset.id);
-      if (!thumb.querySelector("video")) {
-        const v = document.createElement("video");
+      if (!thumb.querySelector(".gv-hover")) {
+        const v = document.createElement("gif" in thumb.dataset ? "img" : "video");
         v.src = thumb.dataset.video;
         v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true;
         v.preload = "metadata";
-        v.className = "absolute inset-0 w-full h-full object-cover pointer-events-none";
+        v.className = "gv-hover absolute inset-0 w-full h-full object-cover pointer-events-none";
         thumb.appendChild(v);
       }
       return;
@@ -2444,7 +2478,7 @@ function initEvents() {
     const thumb = e.target.closest(".gv-thumb[data-video]");
     if (!thumb) return;
     if (e.relatedTarget && thumb.contains(e.relatedTarget)) return;
-    thumb.querySelectorAll("video").forEach((v) => { unloadMedia(v); v.remove(); });
+    thumb.querySelectorAll(".gv-hover").forEach((v) => { unloadMedia(v); v.remove(); });
   });
 
   // player: click on the picture pauses; leaving full screen (the browser takes Esc) exits
@@ -2457,6 +2491,7 @@ function initEvents() {
 
   // keyboard shortcuts — only when no text field is focused
   document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;   // Ctrl+F, Ctrl+1, Alt+← … belong to the browser
     if (state.player) { playerKey(e); return; }
     if (state.review) { reviewKey(e); return; }
     const ae = document.activeElement;
@@ -2466,7 +2501,7 @@ function initEvents() {
       if (typing) { ae.blur(); return; }
       closeDrawer(); return;
     }
-    if (typing) return;
+    if (typing || (e.repeat && !e.key.startsWith("Arrow"))) return;
     const targetId = state.drawerId != null ? state.drawerId : state.focusId;
     if (e.key >= "1" && e.key <= "5" && targetId != null) { setRating(targetId, Number(e.key)); e.preventDefault(); }
     else if (e.key.toLowerCase() === "f" && targetId != null) { toggleFav(targetId); e.preventDefault(); }

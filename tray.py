@@ -7,6 +7,7 @@ via genvault-tray.bat (pythonw).
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
@@ -19,7 +20,7 @@ import pystray
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent
-from backend.cfgfile import ConfigError, read as read_config_file  # noqa: E402  (no side effects)
+from backend.cfgfile import ConfigError, read as read_config_file, validate  # noqa: E402  (no side effects)
 PY = ROOT / ".venv" / "Scripts" / "python.exe"
 SERVE = ROOT / "serve.py"
 LOG_DIR = ROOT / "logs"
@@ -36,7 +37,7 @@ def _read_config() -> dict:
     _config_error so the server is not started with the default library."""
     global _config_error, PORT, URL, HEALTH
     try:
-        cfg = read_config_file(CONFIG)
+        cfg = validate(read_config_file(CONFIG))
         _config_error = None
     except ConfigError as e:
         cfg, _config_error = {}, str(e)
@@ -53,6 +54,7 @@ _read_config()
 
 _proc: subprocess.Popen | None = None
 _up = False
+_reported: subprocess.Popen | None = None      # server process whose crash was already shown
 
 
 def _icon(up: bool) -> Image.Image:
@@ -101,7 +103,13 @@ def _stop_server():
 
 
 def _open(icon, item):
-    webbrowser.open(URL)
+    # version in the address: versions before 2.5.2 let the browser cache the
+    # page, so the plain address can still show the old one after an update
+    try:
+        with urllib.request.urlopen(HEALTH, timeout=1.5) as r:
+            webbrowser.open(f"{URL}/?v={json.load(r)['version']}")
+    except Exception:
+        webbrowser.open(URL)
 
 
 def _open_library(icon, item):
@@ -131,6 +139,24 @@ def _report_config(icon):
             pass
 
 
+def _report_crash(icon):
+    """The server process ended by itself (e.g. the port is taken by another
+    program): say so once instead of showing "starting…" forever."""
+    global _reported
+    proc = _proc
+    if proc is None or proc is _reported or proc.poll() is None:
+        return
+    _reported = proc
+    icon.icon = _icon(False)
+    icon.title = "genvault — server stopped, see logs\\server.log"
+    try:
+        icon.notify(f"The reason is at the end of logs\\server.log. A common one: port {PORT} is "
+                    "already used by another program. Then try: Restart server.",
+                    "genvault server stopped")
+    except Exception:
+        pass
+
+
 def _quit(icon, item):
     _stop_server()
     icon.stop()
@@ -148,6 +174,8 @@ def _monitor(icon):
             _up = up
             icon.icon = _icon(up)
             icon.title = f"genvault — running ({URL})" if up else "genvault — starting…"
+        if not up:
+            _report_crash(icon)
         time.sleep(2)
 
 

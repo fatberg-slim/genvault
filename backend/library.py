@@ -482,9 +482,13 @@ def backup() -> str:
     config.BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     out = config.BACKUP_DIR / f"genvault-backup-{stamp}.zip"
+    snap = config.BACKUP_DIR / f".db-{stamp}.tmp"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        if config.DB_PATH.exists():
-            z.write(config.DB_PATH, "genvault.db")
+        try:
+            db.snapshot(snap)
+            z.write(snap, "genvault.db")
+        finally:
+            snap.unlink(missing_ok=True)
         if config.CONFIG_FILE.exists():
             z.write(config.CONFIG_FILE, "config.json")
         if config.SIDECAR_DIR.exists():

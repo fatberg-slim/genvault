@@ -13,10 +13,10 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from email.utils import formatdate
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from . import config, db, fsutil, library, media, render, watcher
 
@@ -27,12 +27,62 @@ WEB_DIR = config.PROJECT_DIR / "web"
 async def lifespan(app: FastAPI):
     config.ensure_dirs()
     db.init()
+    render.clean_tmp()
     watcher.start()
     print(f"[genvault] v{config.APP_VERSION} — library: {config.LIBRARY_ROOT}")
     yield
 
 
 app = FastAPI(title="genvault", version=config.APP_VERSION, lifespan=lifespan)
+
+
+# ---- access: only genvault's own page ------------------------------------------
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _foreign(headers: dict) -> bool:
+    """True for requests another website makes through the user's browser.
+
+    genvault has no login, and "only on this PC" does not keep websites out:
+    any page open in the browser can send requests to 127.0.0.1. Browsers
+    always say who is asking — Host is the address that was opened (a foreign
+    name there means DNS rebinding), Origin the page that sent the request.
+    Programs like curl send no Origin and keep working."""
+    host = headers.get("host", "")
+    try:
+        if urlsplit("//" + host).hostname not in LOCAL_HOSTS:
+            return True
+    except ValueError:
+        return True
+    origin = headers.get("origin")
+    if origin is not None:
+        return origin.lower() != f"http://{host}".lower()
+    return False
+
+
+class LocalOnly:
+    """Plain ASGI wrapper, so media streaming is not buffered."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+            read_only = scope.get("method") in ("GET", "HEAD")
+            # older browsers may leave Origin out, Sec-Fetch-Site still tells
+            cross = headers.get("sec-fetch-site") in ("cross-site", "same-site") and not read_only
+            if cross or _foreign(headers):
+                if scope["type"] == "websocket":
+                    return
+                await JSONResponse({"detail": "blocked: genvault only accepts requests from its own "
+                                              "page on this PC"}, status_code=403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(LocalOnly)
 
 
 # ---- serialization -----------------------------------------------------------
@@ -536,14 +586,22 @@ def render_remove(job_id: str):
 # ---- static ------------------------------------------------------------------
 
 
+# always ask whether the file changed, so an update shows up without Ctrl+F5
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+
 @app.get("/")
 def index():
-    return FileResponse(WEB_DIR / "index.html")
+    # versioned script address: a copy of an older version in the browser's
+    # cache is never used
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace('src="/app.js"', f'src="/app.js?v={config.APP_VERSION}"'),
+                        headers=NO_CACHE)
 
 
 @app.get("/app.js")
 def app_js():
-    return FileResponse(WEB_DIR / "app.js", media_type="text/javascript")
+    return FileResponse(WEB_DIR / "app.js", media_type="text/javascript", headers=NO_CACHE)
 
 
 # Media (originals + thumbnails) straight from the library, with HTTP range

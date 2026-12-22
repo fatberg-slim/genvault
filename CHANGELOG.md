@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.5.2 — 2026-12-22
+
+- **Security: other websites can no longer send commands to genvault.**
+  genvault only runs on your PC, but any website open in your browser could
+  send requests to it — for example move files to the Trash and empty it. Now
+  only genvault's own page is accepted (opened as `127.0.0.1` or `localhost`).
+  Please update.
+- **Fix: the database inside a backup could be out of date or empty.** Recent
+  changes were missing from the copy. (Older backups are still usable: the
+  per-file JSON sidecars in the zip were always complete, and the database can
+  be rebuilt from them.)
+- **Fix: broken sound after joining clips with different audio formats**
+  (sample rate, channels). They were joined "losslessly"; now they are
+  re-encoded.
+- **Fix: Ctrl+F and other browser shortcuts work again.** Ctrl+F marked the
+  file under the mouse as favorite instead of opening the search.
+- **Fix: holding a key down in review mode decides only one file**, not one
+  after the other. The arrow keys still repeat.
+- **Fix: GIFs are shown** in hover previews, details, review and the player.
+  For files the browser can't play, review and player now say so, and the
+  player moves on to the next file.
+- **Fix: switching tabs quickly** no longer shows the files of the previous tab.
+- **Fix: cancelled or failed renders no longer leave their unfinished file** in
+  the hidden `.render_tmp` folder of the library.
+- A wrong value in `config.json` (e.g. a port that is not a number) is reported
+  by the tray icon, and so is a server that stopped by itself.
+- **After an update the browser shows the new version right away.** Before, it
+  could keep using the old page from its cache. For this update, open genvault
+  via the tray icon, or press Ctrl+F5 once if you use a bookmark.
+
 ## 2.5.1 — 2026-11-08
 
 - **Fix: watch folders take a file only when it is really finished.** Every

@@ -121,6 +121,25 @@ check("file on disk after clearing the sub-project", (LIB / moved.get("rel_path"
 _, d, _ = req("GET", "/api/assets?status=library&project=Test%20Project&sub_project=__none__")
 check("filter: files without sub-project", [a["id"] for a in d["assets"]] == [one["id"]], [a["id"] for a in d["assets"]])
 
+# ---- backup (2.5.2: recent changes were missing from the database copy) --------------
+import sqlite3  # noqa: E402
+import tempfile  # noqa: E402
+import zipfile  # noqa: E402
+st, r, _ = req("POST", "/api/backup")
+with tempfile.TemporaryDirectory() as td:
+    with zipfile.ZipFile(r["file"]) as z:
+        z.extract("genvault.db", td)
+        names = z.namelist()
+    con = sqlite3.connect(Path(td) / "genvault.db")
+    rows = dict(con.execute("SELECT id, rel_path FROM assets").fetchall())
+    con.close()
+_, d, _ = req("GET", "/api/assets?status=library")
+check("backup contains the complete, current database",
+      sum(d["counts"].values()) == len(rows) and all(rows.get(a["id"]) == a["rel_path"] for a in d["assets"]),
+      (d["counts"], len(rows)))
+check("backup contains the sidecars, no temp file left", any(n.startswith(".sidecars/") for n in names)
+      and not list((LIB / "backups").glob(".db-*")))
+
 # ---- empty trash -------------------------------------------------------------------
 victims = [a["id"] for a in lib_assets()[:2]]
 req("POST", "/api/assets/bulk/trash", {"ids": victims})
